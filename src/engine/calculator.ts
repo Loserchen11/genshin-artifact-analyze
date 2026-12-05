@@ -10,9 +10,11 @@ import {
   HUTAO_E_HP_TO_ATK_TABLE,
   HUTAO_Q_HIGH_HP_TABLE,
   HUTAO_Q_LOW_HP_TABLE,
+  resolveCharacterSkillOption,
   ZHONGLI_E_SHIELD_TABLE,
   ZHONGLI_Q_TABLE,
 } from '../data/characters';
+import type { SkillScalingStat, SkillTalentSlot } from '../data/skillCatalog';
 import { checkSet4Eligibility } from '../data/setEligibility';
 import { computeTeamSynergy, type ComputedTeamSynergy } from '../data/teammates';
 import {
@@ -224,6 +226,8 @@ export interface StaticContext {
   synergy: ComputedTeamSynergy;
   reactionMode: ReactionMode;
   skillMultiplier: number;
+  skillScaling: SkillScalingStat;
+  skillSlot: SkillTalentSlot | null;
   ignoreElemDmg: boolean;
   baseHP: number;
   baseATK: number;
@@ -254,7 +258,13 @@ export function buildStaticContext(
   const isHutao = character.specializedProfile === 'hutao';
   const isZhongli = character.specializedProfile === 'zhongli';
   const refIdx = combat.weaponRefinement - 1;
-  const synergy = computeTeamSynergy(character, combat.teammates ?? [], showcaseRoster);
+  const activeConstellation = combat.constellation ?? character.constellation ?? 0;
+  const synergy = computeTeamSynergy(
+    character,
+    combat.teammates ?? [],
+    showcaseRoster,
+    activeConstellation,
+  );
 
   const baseHP = character.baseHP;
   const baseATK = character.baseATK + combat.weaponBaseATK;
@@ -347,14 +357,50 @@ export function buildStaticContext(
     character.element === 'geo' && combat.geoResonance && !synergy.hasGeoResonance ? 20 : 0;
   const elemRes = combat.enemyBaseRes - synergy.resShred_ - manualZhongliShred - manualGeoShred;
 
+  const resolvedSkill = resolveCharacterSkillOption(character, objectiveId);
+  let skillMultiplier = Math.max(0.1, (combat.skillMultiplierPercent || 200) / 100);
+  let skillScaling: SkillScalingStat =
+    objectiveId === 'universal_hp_dps'
+      ? 'hp'
+      : objectiveId === 'universal_def_dps'
+        ? 'def'
+        : 'atk';
+  let skillSlot: SkillTalentSlot | null = null;
+  let ignoreElemDmg = Boolean(combat.ignoreElemDmg);
+
+  if (resolvedSkill) {
+    skillScaling = resolvedSkill.scaling;
+    skillSlot = resolvedSkill.slot;
+    ignoreElemDmg = resolvedSkill.ignoreElemDmg;
+    const rawLv =
+      resolvedSkill.slot === 'NA'
+        ? combat.talentNA
+        : resolvedSkill.slot === 'E'
+          ? combat.talentE
+          : combat.talentQ;
+    const clampedLv = Math.max(1, Math.min(15, Math.round(rawLv || 9)));
+    skillMultiplier = resolvedSkill.multipliers[clampedLv] ?? resolvedSkill.multipliers[10] ?? 2.0;
+
+    // 兹白 2 命：灵驹飞踏第二段获得额外 +550% 防御力加成
+    if (
+      character.name === '兹白' &&
+      activeConstellation >= 2 &&
+      (objectiveId === 'skill_e' || objectiveId === 'skill_e_combo')
+    ) {
+      skillMultiplier += 5.5;
+    }
+  }
+
   return {
     character,
     element: character.element,
     objectiveId,
     synergy,
     reactionMode: combat.reactionMode,
-    skillMultiplier: Math.max(0.1, (combat.skillMultiplierPercent || 200) / 100),
-    ignoreElemDmg: Boolean(combat.ignoreElemDmg),
+    skillMultiplier,
+    skillScaling,
+    skillSlot,
+    ignoreElemDmg,
     baseHP,
     baseATK,
     baseDEF,
@@ -732,21 +778,24 @@ export function evaluateBuild(
     };
   }
 
-  // Universal Elemental DPS (ATK / HP / DEF scaling)
+  // Real Character Skill Objectives (skill_na / skill_e / skill_e_combo / skill_q) & Legacy Universal DPS
   const scalingStat =
-    objectiveId === 'universal_hp_dps'
+    ctx.skillScaling === 'hp'
       ? totalHP
-      : objectiveId === 'universal_def_dps'
+      : ctx.skillScaling === 'def'
         ? totalDEF
         : totalATK;
   const baseDamage = scalingStat * ctx.skillMultiplier;
-  const bestSpecificDmg = Math.max(
-    finalStats.na_ca_dmg_,
-    finalStats.skill_dmg_,
-    finalStats.burst_dmg_,
-  );
+  const specificDmg =
+    ctx.skillSlot === 'NA'
+      ? finalStats.na_ca_dmg_
+      : ctx.skillSlot === 'E'
+        ? Math.max(finalStats.skill_dmg_, finalStats.na_ca_dmg_)
+        : ctx.skillSlot === 'Q'
+          ? finalStats.burst_dmg_
+          : Math.max(finalStats.na_ca_dmg_, finalStats.skill_dmg_, finalStats.burst_dmg_);
   const effectiveElemDmg = ctx.ignoreElemDmg ? 0 : elementDmg_;
-  const dmgMultiplier = 1 + (effectiveElemDmg + bestSpecificDmg + finalStats.all_dmg_) / 100;
+  const dmgMultiplier = 1 + (effectiveElemDmg + specificDmg + finalStats.all_dmg_) / 100;
   const reactionMultiplier =
     ctx.reactionMode === 'amp_2_0'
       ? computeAmpMultiplier(2.0, totalEM, finalStats.reaction_bonus_)

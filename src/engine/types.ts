@@ -152,6 +152,10 @@ export type SpecializedProfileId = 'hutao' | 'zhongli';
 export type ReactionMode = 'none' | 'amp_1_5' | 'amp_2_0';
 
 export type ObjectiveId =
+  | 'skill_na'
+  | 'skill_e'
+  | 'skill_e_combo'
+  | 'skill_q'
   | 'universal_atk_dps'
   | 'universal_hp_dps'
   | 'universal_def_dps'
@@ -284,10 +288,13 @@ export interface MainStatFilters {
 
 export interface CombatConfig {
   characterLevel: number;
+  constellation: number; // Customizable 0..6 (initialized from showcase)
   talentNA: number;
   talentE: number;
   talentQ: number;
-  weaponId?: string; // Optional override for known weapons with passives
+  weaponId?: string; // Optional matched weapon key for known passives
+  weaponName: string; // Customizable weapon name
+  weaponLevel: number; // Customizable 1..90
   weaponBaseATK: number;
   weaponSubstat?: { key: StatKey; value: number };
   weaponRefinement: 1 | 2 | 3 | 4 | 5;

@@ -842,8 +842,9 @@ textarea {
 
 .buff-chip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.2rem;
+  gap: 0.15rem 0.22rem;
   padding: 0.22rem 0.52rem;
   border-radius: 6px;
   background-color: var(--bg-elevated);
@@ -854,6 +855,7 @@ textarea {
 
 .buff-chip strong {
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .buff-chip.highlight {
@@ -1717,4 +1719,122 @@ dialog.app-dialog::backdrop {
   flex-wrap: wrap;
   gap: 0.65rem;
   align-items: flex-end;
+}
+
+/* Section 2: Customizable Weapon, Talents & Constellation */
+.weapon-editor-top {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.68rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-elevated);
+}
+
+.weapon-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.talent-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.custom-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.65rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-subtle);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.custom-summary-bar strong {
+  color: var(--text-primary);
+}
+
+/* Section 3: Teammate Showcase Sync & Simulation Drawer */
+.teammate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0.62rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-elevated);
+}
+
+.teammate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) 74px auto auto;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.teammate-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.source-badge.synced {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border-color));
+  background-color: var(--success-bg);
+  color: var(--success);
+}
+
+.source-badge.simulated {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-color));
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.teammate-sim-drawer {
+  margin-block-start: 0.2rem;
+  padding-block-start: 0.5rem;
+  border-block-start: 1px dashed var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.teammate-sim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.teammate-sim-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) 76px 76px;
+  gap: 0.4rem;
+}
+
+.btn-xs {
+  min-block-size: 26px;
+  padding: 0.15rem 0.48rem;
+  font-size: 0.74rem;
 }

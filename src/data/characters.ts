@@ -7,6 +7,7 @@ import {
   type ObjectiveId,
   type StatConstraint,
 } from '../engine/types';
+import { CHARACTER_SKILL_CATALOG, type CharacterSkillOption } from './skillCatalog';
 import { getDefaultTeamForCharacter } from './teammates';
 
 export const ZHONGLI_E_SHIELD_TABLE: Record<number, { base: number; hpPct: number }> = {
@@ -111,160 +112,242 @@ const AMP_REACTION_DPS_NAMES = new Set([
   '莱欧斯利',
 ]);
 
+export function resolveCharacterSkillOption(
+  character: ActiveCharacterProfile,
+  objectiveId: ObjectiveId,
+): CharacterSkillOption | undefined {
+  const catalog = CHARACTER_SKILL_CATALOG[character.name];
+  if (catalog) {
+    const matched = catalog.find((s) => s.id === objectiveId);
+    if (matched) return matched;
+  }
+
+  // Generic skill fallback for any other character outside the 12-character bespoke table
+  if (objectiveId === 'skill_na' || objectiveId === 'skill_e' || objectiveId === 'skill_q') {
+    const scaling: 'atk' | 'hp' | 'def' = HP_DPS_NAMES.has(character.name)
+      ? 'hp'
+      : DEF_DPS_NAMES.has(character.name)
+        ? 'def'
+        : 'atk';
+    const baseAtLv10 =
+      scaling === 'hp'
+        ? objectiveId === 'skill_q'
+          ? 0.65
+          : 0.45
+        : objectiveId === 'skill_q'
+          ? 6.5
+          : objectiveId === 'skill_e'
+            ? 3.2
+            : 2.2;
+    const multipliers: Record<number, number> = {};
+    for (let lv = 1; lv <= 15; lv++) {
+      // Standard Genshin talent growth curve (~55% at Lv1 to 100% at Lv10 to ~128% at Lv15)
+      multipliers[lv] = Number((baseAtLv10 * (0.5 + lv * 0.05)).toFixed(4));
+    }
+    return {
+      id: objectiveId,
+      slot: objectiveId === 'skill_na' ? 'NA' : objectiveId === 'skill_e' ? 'E' : 'Q',
+      label:
+        objectiveId === 'skill_na'
+          ? '普通攻击 / 重击伤害'
+          : objectiveId === 'skill_e'
+            ? '元素战技 (E) 伤害'
+            : '元素爆发 (Q) 伤害',
+      shortLabel: objectiveId === 'skill_na' ? '普攻/重击' : objectiveId === 'skill_e' ? 'E技能伤害' : 'Q大招伤害',
+      summary: `按${objectiveId === 'skill_na' ? '普攻' : objectiveId === 'skill_e' ? 'E' : 'Q'}天赋等级计算技能总期望伤害`,
+      scaling,
+      ignoreElemDmg: LUNAR_STAR_DIRECT_NAMES.has(character.name),
+      multipliers,
+    };
+  }
+  return undefined;
+}
+
 export function getObjectivesForCharacter(char: ActiveCharacterProfile): ObjectiveDefinition[] {
   const elemDmgKey = ELEMENT_DMG_STAT[char.element];
   const elemLabel = ELEMENT_LABELS[char.element];
   const list: ObjectiveDefinition[] = [];
 
-  // Specialized objectives when character has bespoke kit modeling
+  // 1. Bespoke Hu Tao / Zhongli kits
   if (char.specializedProfile === 'hutao') {
     list.push(
       {
         id: 'hutao_ca_vape',
         name: '开E重击 · 蒸发期望伤害',
-        shortName: '重击蒸发期望',
-        description: '胡桃专属模型：统筹生命转攻击(含400%白字上限)、双爆、精通蒸发1.5x与半血火伤。',
+        shortName: 'E重击蒸发',
+        description: '胡桃开E半血重击蒸发总伤（含生命转攻击上限、半血火伤与蒸发系数）。',
         unit: '伤害',
         relevantStats: ['hp', 'hp_', 'atk', 'atk_', 'em', 'cr_', 'cd_', 'pyro_dmg_'],
       },
       {
         id: 'hutao_ca_raw',
         name: '开E重击 · 纯火期望伤害',
-        shortName: '重击纯火期望',
-        description: '胡桃专属模型：不触发蒸发反应时的开E重击期望伤害。',
+        shortName: 'E重击纯火',
+        description: '胡桃开E半血不触发蒸发时的重击伤害。',
         unit: '伤害',
         relevantStats: ['hp', 'hp_', 'atk', 'atk_', 'cr_', 'cd_', 'pyro_dmg_'],
       },
       {
         id: 'hutao_q_vape',
-        name: '安神秘法 (Q) · 蒸发期望伤害',
-        shortName: 'Q蒸发期望',
-        description: '开E状态下元素爆发触发 1.5x 蒸发反应的期望伤害。',
+        name: '元素爆发 · 安神秘法（蒸发期望）',
+        shortName: 'Q安神秘法',
+        description: '开E状态下大招触发蒸发反应的伤害。',
         unit: '伤害',
         relevantStats: ['hp', 'hp_', 'atk', 'atk_', 'em', 'cr_', 'cd_', 'pyro_dmg_', 'er_'],
-      },
-      {
-        id: 'hutao_ca_crit',
-        name: '开E重击 · 蒸发暴击大数字',
-        shortName: '蒸发暴击',
-        description: '最大化单次重击蒸发暴击伤害，建议搭配暴击率下限阈值使用。',
-        unit: '伤害',
-        relevantStats: ['hp', 'hp_', 'atk', 'atk_', 'em', 'cd_', 'pyro_dmg_'],
       },
     );
   } else if (char.specializedProfile === 'zhongli') {
     list.push(
       {
         id: 'zhongli_shield',
-        name: '玉璋护盾等效吸收量',
-        shortName: '护盾吸收量',
-        description: '钟离专属模型：综合生命上限、护盾强效（千岩4/逆飞2/受击层数）与岩盾150%全吸收。',
+        name: '元素战技 · 玉璋护盾吸收量',
+        shortName: 'E玉璋护盾',
+        description: '按 E 技能等级、生命上限与护盾强效计算护盾总吸收量。',
         unit: '护盾',
         relevantStats: ['hp', 'hp_'],
       },
       {
-        id: 'zhongli_max_hp',
-        name: '最大生命值（纯盾辅）',
-        shortName: '最大生命',
-        description: '纯粹最大化角色生命值上限，可配合充能/暴击阈值约束。',
-        unit: 'HP',
-        relevantStats: ['hp', 'hp_'],
-      },
-      {
         id: 'zhongli_burst',
-        name: '天星 (Q) 期望伤害',
-        shortName: '天星期望',
-        description: '副C向：计入大招倍率与固有天赋 33% 生命值转化岩伤，平衡生命、双爆与攻击。',
+        name: '元素爆发 · 天星总伤',
+        shortName: 'Q天星伤害',
+        description: '按 Q 技能等级与 33% 生命值附加岩伤计算大招总期望伤害。',
         unit: '伤害',
         relevantStats: ['hp', 'hp_', 'atk', 'atk_', 'cr_', 'cd_', 'geo_dmg_', 'er_'],
       },
     );
+  } else {
+    // 2. Real character skills from gi.nanoka.cc (NO abstract "倍率函数" jargon!)
+    const bespokeSkills = CHARACTER_SKILL_CATALOG[char.name];
+    if (bespokeSkills && bespokeSkills.length > 0) {
+      if (HP_SUPPORT_NAMES.has(char.name)) {
+        list.push({
+          id: 'universal_max_hp',
+          name: '辅助练度 · 生命值上限（治疗/天赋增益）',
+          shortName: '最大生命',
+          description: '优先堆高角色生命值上限，最大化治疗量与生命转化辅助增益。',
+          unit: 'HP',
+          relevantStats: ['hp', 'hp_'],
+        });
+      }
+      for (const sk of bespokeSkills) {
+        const stats =
+          sk.scaling === 'def'
+            ? (['def', 'def_', 'cr_', 'cd_', ...(sk.ignoreElemDmg ? [] : [elemDmgKey]), 'em'] as ObjectiveDefinition['relevantStats'])
+            : sk.scaling === 'hp'
+              ? (['hp', 'hp_', 'cr_', 'cd_', ...(sk.ignoreElemDmg ? [] : [elemDmgKey]), 'em'] as ObjectiveDefinition['relevantStats'])
+              : (['atk', 'atk_', 'cr_', 'cd_', ...(sk.ignoreElemDmg ? [] : [elemDmgKey]), 'em'] as ObjectiveDefinition['relevantStats']);
+        list.push({
+          id: sk.id,
+          name: sk.label,
+          shortName: sk.shortLabel,
+          description: sk.summary,
+          unit: '伤害',
+          relevantStats: stats,
+        });
+      }
+    } else {
+      // Generic skill options for any other Genshin character
+      const primaryStat = HP_DPS_NAMES.has(char.name)
+        ? (['hp', 'hp_'] as const)
+        : DEF_DPS_NAMES.has(char.name)
+          ? (['def', 'def_'] as const)
+          : (['atk', 'atk_'] as const);
+      const baseRel = [...primaryStat, 'cr_', 'cd_', elemDmgKey, 'em'] as ObjectiveDefinition['relevantStats'];
+      list.push(
+        {
+          id: 'skill_e',
+          name: `元素战技 (E) · ${elemLabel}伤总期望`,
+          shortName: 'E技能总伤',
+          description: '按当前 E 技能等级计算元素战技总期望伤害。',
+          unit: '伤害',
+          relevantStats: baseRel,
+        },
+        {
+          id: 'skill_q',
+          name: `元素爆发 (Q) · ${elemLabel}伤总期望`,
+          shortName: 'Q大招总伤',
+          description: '按当前 Q 技能等级计算元素爆发总期望伤害。',
+          unit: '伤害',
+          relevantStats: [...baseRel, 'er_'],
+        },
+        {
+          id: 'skill_na',
+          name: `普通攻击 / 重击 · ${elemLabel}伤总期望`,
+          shortName: '普攻/重击',
+          description: '按当前普攻天赋等级计算站场输出期望伤害。',
+          unit: '伤害',
+          relevantStats: baseRel,
+        },
+      );
+    }
   }
 
-  // Universal objectives available for ALL imported showcase characters
-  list.push(
-    {
-      id: 'universal_atk_dps',
-      name: `攻击倍率 · ${elemLabel}伤期望输出`,
-      shortName: `${elemLabel}伤期望(攻)`,
-      description: `通用攻击主C/副C模型：综合攻击力、双爆、${elemLabel}元素伤害加成、套装与可选增幅反应（蒸发/融化）。`,
-      unit: '伤害',
-      relevantStats: ['atk', 'atk_', 'cr_', 'cd_', elemDmgKey, 'em'],
-    },
-    {
-      id: 'universal_hp_dps',
-      name: `生命倍率 · ${elemLabel}伤期望输出`,
-      shortName: `${elemLabel}伤期望(生)`,
-      description: `生命主C/副C模型（如那维莱特/夜兰/芙宁娜/玛拉妮）：综合生命上限、双爆、${elemLabel}伤与可选反应。`,
-      unit: '伤害',
-      relevantStats: ['hp', 'hp_', 'cr_', 'cd_', elemDmgKey, 'em'],
-    },
-    {
-      id: 'universal_def_dps',
-      name: `防御倍率 · ${elemLabel}伤期望输出`,
-      shortName: `${elemLabel}伤期望(防)`,
-      description: `防御倍率角色模型（如一斗/千织/阿贝多/诺艾尔）：综合防御力、双爆与${elemLabel}元素伤害加成。`,
-      unit: '伤害',
-      relevantStats: ['def', 'def_', 'cr_', 'cd_', elemDmgKey],
-    },
+  // 3. Secondary pure-stat support objectives (placed in compact dropdown in UI)
+  const supportExtras: ObjectiveDefinition[] = [
     {
       id: 'universal_max_hp',
-      name: '最大生命值（辅助/奶妈/盾辅）',
+      name: '辅助面板 · 最大生命值',
       shortName: '最大生命',
-      description: '最大化角色生命上限，可自由添加充能/暴击等阈值约束。',
+      description: '最大化生命值上限（适合纯奶妈/盾辅/生命拐）。',
       unit: 'HP',
       relevantStats: ['hp', 'hp_'],
     },
     {
       id: 'universal_max_atk',
-      name: '最大攻击力（攻击拐/治疗）',
+      name: '辅助面板 · 最大攻击力',
       shortName: '最大攻击',
-      description: '最大化实战攻击力（如申鹤/闲云/班尼特输出向），可配充能阈值。',
+      description: '最大化实战攻击力（适合申鹤/闲云等攻击拐）。',
       unit: 'ATK',
       relevantStats: ['atk', 'atk_'],
     },
     {
       id: 'universal_max_def',
-      name: '最大防御力（防御拐/岩辅）',
+      name: '辅助面板 · 最大防御力',
       shortName: '最大防御',
-      description: '最大化防御力（如希诺宁/云堇/五郎），可配充能/暴击阈值。',
+      description: '最大化防御力（适合云堇/希诺宁等防御拐）。',
       unit: 'DEF',
       relevantStats: ['def', 'def_'],
     },
     {
       id: 'universal_max_em',
-      name: '最大元素精通（剧变/精通拐）',
+      name: '辅助面板 · 最大元素精通',
       shortName: '最大精通',
-      description: '最大化元素精通（如万叶/纳西妲/砂糖/久岐忍），可配充能阈值。',
+      description: '最大化元素精通（适合万叶/纳西妲/砂糖/久岐忍）。',
       unit: '精通',
       relevantStats: ['em'],
     },
     {
       id: 'universal_max_er',
-      name: '最大元素充能效率',
+      name: '辅助面板 · 最大元素充能效率',
       shortName: '最大充能',
-      description: '优先堆高充能效率，可搭配生命/暴击等阈值限制。',
+      description: '优先堆高充能效率以保障大招循环。',
       unit: '%',
       relevantStats: ['er_'],
     },
-  );
+  ];
 
-  // Deduplicate zhongli_max_hp vs universal_max_hp
-  if (char.specializedProfile === 'zhongli') {
-    return list.filter((o) => o.id !== 'universal_max_hp');
+  const existingIds = new Set(list.map((o) => o.id));
+  for (const extra of supportExtras) {
+    if (!existingIds.has(extra.id)) {
+      list.push(extra);
+    }
   }
+
   return list;
 }
 
 export function getDefaultObjectiveForCharacter(char: ActiveCharacterProfile): ObjectiveId {
   if (char.specializedProfile === 'hutao') return 'hutao_ca_vape';
   if (char.specializedProfile === 'zhongli') return 'zhongli_shield';
-  if (HP_DPS_NAMES.has(char.name)) return 'universal_hp_dps';
   if (HP_SUPPORT_NAMES.has(char.name)) return 'universal_max_hp';
-  if (DEF_DPS_NAMES.has(char.name)) return 'universal_def_dps';
   if (DEF_SUPPORT_NAMES.has(char.name)) return 'universal_max_def';
   if (EM_SUPPORT_NAMES.has(char.name)) return 'universal_max_em';
-  return 'universal_atk_dps';
+
+  const bespoke = CHARACTER_SKILL_CATALOG[char.name];
+  if (bespoke && bespoke.length > 0) {
+    return bespoke[0].id;
+  }
+  return 'skill_e';
 }
 
 export function createCombatConfigForCharacter(
@@ -283,10 +366,13 @@ export function createCombatConfigForCharacter(
 
   return {
     characterLevel: char.level || 90,
+    constellation: char.constellation ?? 0,
     talentNA: char.talents.normal || 9,
     talentE: char.talents.skill || 9,
     talentQ: char.talents.burst || 9,
     weaponId: char.weapon.matchedWeaponId,
+    weaponName: char.weapon.name,
+    weaponLevel: char.weapon.level || 90,
     weaponBaseATK: char.weapon.baseATK,
     weaponSubstat: char.weapon.substat,
     weaponRefinement: char.weapon.refinement || 1,
@@ -296,7 +382,6 @@ export function createCombatConfigForCharacter(
     below50HP: char.specializedProfile === 'hutao',
     zhongliA1Stacks: char.specializedProfile === 'zhongli' ? 3 : 0,
     teammates,
-    // Resonances are auto-computed from `teammates`; keep manual override checkboxes off by default
     hydroResonance: false,
     pyroResonance: false,
     geoResonance: false,
@@ -313,22 +398,21 @@ export function createCombatConfigForCharacter(
   };
 }
 
+/**
+ * Requirement 4: Default constraint is ONLY "Crit Rate <= 100% (No Overflow)"!
+ */
 export function createDefaultConstraintsForCharacter(char: ActiveCharacterProfile): StatConstraint[] {
-  if (HP_SUPPORT_NAMES.has(char.name) || DEF_SUPPORT_NAMES.has(char.name) || EM_SUPPORT_NAMES.has(char.name)) {
-    return [
-      { id: `c_${char.id}_er`, stat: 'er_', op: '>=', value: 140, enabled: false },
-      { id: `c_${char.id}_cr`, stat: 'cr_', op: '>=', value: 30, enabled: false },
-    ];
-  }
   return [
-    { id: `c_${char.id}_cr`, stat: 'cr_', op: '>=', value: 65, enabled: false },
-    { id: `c_${char.id}_er`, stat: 'er_', op: '>=', value: 120, enabled: false },
+    {
+      id: `c_${char.id}_no_cr_overflow`,
+      stat: 'cr_',
+      op: '<=',
+      value: 100,
+      enabled: true,
+    },
   ];
 }
 
-/**
- * Fallback template characters (only used if the user imports GOOD JSON without a UID showcase).
- */
 export const FALLBACK_TEMPLATE_CHARACTERS: ActiveCharacterProfile[] = [
   {
     id: 'template_hutao',

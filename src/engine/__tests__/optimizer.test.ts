@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   createCombatConfigForCharacter,
+  createDefaultConstraintsForCharacter,
   FALLBACK_TEMPLATE_CHARACTERS,
+  getDefaultObjectiveForCharacter,
 } from '../../data/characters';
 import { checkSet4Eligibility } from '../../data/setEligibility';
-import { computeTeamSynergy } from '../../data/teammates';
+import { computeTeamSynergy, createTeammateSlot } from '../../data/teammates';
+import { findWeaponInCatalog, getWeaponStatsAtLevel } from '../../data/weaponCatalog';
 import { parseEnkaPayload } from '../../importers/enka';
 import { exportToGoodJson, parseGoodJson } from '../../importers/good';
 import { evaluateBuild } from '../calculator';
@@ -318,5 +321,163 @@ describe('Genshin Showcase Artifact Optimizer Engine', () => {
     }));
     const evAubade = evaluateBuild(zibai, 'universal_def_dps', combat, aubadeArts);
     expect(ev.score).toBeGreaterThan(evAubade.score);
+  });
+
+  it('uses real character skill objectives (Zibai skill_e), scales with talentE & C2, and keeps exact Pareto+BnB equivalence', () => {
+    const zibai = {
+      id: 'test_zibai_skill',
+      name: '兹白',
+      element: 'geo' as const,
+      weaponType: 'sword' as const,
+      rarity: 5 as const,
+      level: 90,
+      constellation: 2,
+      baseHP: 12919,
+      baseATK: 225,
+      baseDEF: 957,
+      ascensionStat: { key: 'cd_' as const, value: 38.4 },
+      talents: { normal: 1, skill: 10, burst: 10 },
+      weapon: {
+        name: '息燧之笛',
+        rarity: 4,
+        level: 90,
+        refinement: 5 as const,
+        baseATK: 454,
+        substat: { key: 'def_' as const, value: 69 },
+      },
+      equippedArtifacts: [],
+      fromShowcase: true,
+    };
+
+    expect(getDefaultObjectiveForCharacter(zibai)).toBe('skill_e');
+    const defaultConstraints = createDefaultConstraintsForCharacter(zibai);
+    expect(defaultConstraints).toHaveLength(1);
+    expect(defaultConstraints[0]).toMatchObject({ stat: 'cr_', op: '<=', value: 100, enabled: true });
+
+    const combatC2E10 = createCombatConfigForCharacter(zibai);
+    const combatC0E10 = { ...combatC2E10, constellation: 0 };
+    const combatC2E6 = { ...combatC2E10, talentE: 6 };
+
+    const pool = makeTestPool(6, 77);
+    const five = (['flower', 'plume', 'sands', 'goblet', 'circlet'] as SlotKey[]).map(
+      (sk) => pool.find((a) => a.slotKey === sk)!,
+    );
+
+    const evC2E10 = evaluateBuild(zibai, 'skill_e', combatC2E10, five);
+    const evC0E10 = evaluateBuild(zibai, 'skill_e', combatC0E10, five);
+    const evC2E6 = evaluateBuild(zibai, 'skill_e', combatC2E6, five);
+    expect(evC2E10.score).toBeGreaterThan(evC0E10.score);
+    expect(evC2E10.score).toBeGreaterThan(evC2E6.score);
+
+    // Exact #1 equivalence between Brute-Force and Pareto+BnB with skill_e + default cr_ <= 100 constraint
+    const baseReq: OptimizationRequest = {
+      character: zibai,
+      objectiveId: 'skill_e',
+      combat: combatC2E10,
+      constraints: defaultConstraints,
+      setFilter: { mode: 'any' },
+      mainStatFilters: { sands: [], goblet: [], circlet: [] },
+      minLevel: 0,
+      useParetoPruning: false,
+      useBranchAndBound: false,
+      topK: 5,
+      artifacts: pool,
+    };
+    const brute = runOptimization(baseReq);
+    const pruned = runOptimization({ ...baseReq, useParetoPruning: true, useBranchAndBound: true });
+    expect(brute.topBuilds.length).toBeGreaterThan(0);
+    expect(pruned.topBuilds[0].evaluation.score).toBeCloseTo(brute.topBuilds[0].evaluation.score, 4);
+    expect(pruned.topBuilds[0].evaluation.stats.cr_).toBeLessThanOrEqual(100 + 1e-6);
+  });
+
+  it('syncs showcase teammates with real stats and supports custom weapon/level/teammate simulation', () => {
+    const zibai = {
+      id: 'test_zibai_sync',
+      name: '兹白',
+      element: 'geo' as const,
+      weaponType: 'sword' as const,
+      rarity: 5 as const,
+      level: 90,
+      constellation: 2,
+      baseHP: 12919,
+      baseATK: 225,
+      baseDEF: 957,
+      ascensionStat: { key: 'cd_' as const, value: 38.4 },
+      talents: { normal: 1, skill: 10, burst: 10 },
+      weapon: {
+        name: '息燧之笛',
+        rarity: 4,
+        level: 90,
+        refinement: 5 as const,
+        baseATK: 454,
+        substat: { key: 'def_' as const, value: 69 },
+      },
+      equippedArtifacts: [],
+      fromShowcase: true,
+    };
+
+    const showcaseLinnea = {
+      id: 'test_linnea',
+      name: '莉奈娅',
+      element: 'geo' as const,
+      weaponType: 'bow' as const,
+      rarity: 5 as const,
+      level: 90,
+      constellation: 2,
+      baseHP: 10500,
+      baseATK: 240,
+      baseDEF: 1000,
+      talents: { normal: 1, skill: 10, burst: 9 },
+      weapon: {
+        name: '霜结的誓金枝',
+        rarity: 5,
+        level: 90,
+        refinement: 1 as const,
+        baseATK: 542,
+        substat: { key: 'cd_' as const, value: 88.2 },
+      },
+      equippedArtifacts: (['flower', 'plume', 'sands', 'goblet', 'circlet'] as SlotKey[]).map(
+        (slotKey, idx): Artifact => ({
+          id: `lin_${idx}`,
+          setKey: idx < 4 ? 'TenacityOfTheMillelith' : 'Other',
+          slotKey,
+          level: 20,
+          rarity: 5,
+          mainStatKey: slotKey === 'flower' ? 'hp' : slotKey === 'plume' ? 'atk' : 'def_',
+          mainStatValue: slotKey === 'flower' ? 4780 : slotKey === 'plume' ? 311 : 58.3,
+          substats: [{ key: 'def', value: 100 }],
+          source: 'enka',
+        }),
+      ),
+      fromShowcase: true,
+    };
+
+    // Showcase sync pulls real Linnea constellation (C2), weapon, DEF (~3249 -> +162 EM), and Tenacity 4pc (+20% ATK)
+    const syncedSlot = createTeammateSlot('莉奈娅', [zibai, showcaseLinnea]);
+    expect(syncedSlot.fromShowcase).toBe(true);
+    expect(syncedSlot.constellation).toBe(2);
+    expect(syncedSlot.weaponName).toBe('霜结的誓金枝');
+    expect(syncedSlot.supportSet).toBe('TenacityOfTheMillelith');
+    expect(syncedSlot.keyStatValue).toBeGreaterThan(3000);
+
+    const synReal = computeTeamSynergy(zibai, [syncedSlot], [zibai, showcaseLinnea], 2);
+    expect(synReal.cd_).toBe(40); // C2 Linnea +40% Geo CD
+    expect(synReal.em).toBeGreaterThan(150); // 5% of real showcase DEF (~3249)
+    expect(synReal.atk_).toBe(20); // Synced Tenacity 4pc
+
+    // Simulated override: change Linnea DEF to 4000 and set to none -> EM = 200, ATK% = 0
+    const simSlot = { ...syncedSlot, fromShowcase: false, keyStatValue: 4000, supportSet: 'none' as const };
+    const synSim = computeTeamSynergy(zibai, [simSlot], [zibai, showcaseLinnea], 2);
+    expect(synSim.em).toBe(200);
+    expect(synSim.atk_).toBe(0);
+
+    // Weapon catalog scaling check (Lv.90 vs Lv.70)
+    const mist = findWeaponInCatalog('雾切之回光');
+    expect(mist).toBeDefined();
+    const lv90 = getWeaponStatsAtLevel(mist!, 90);
+    const lv70 = getWeaponStatsAtLevel(mist!, 70);
+    expect(lv90.baseATK).toBe(674);
+    expect(lv90.substat).toEqual({ key: 'cd_', value: 44.1 });
+    expect(lv70.baseATK).toBeLessThan(lv90.baseATK);
   });
 });

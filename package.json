@@ -1,7 +1,7 @@
 {
   "name": "genshin-artifact-analyze",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "提瓦特配装寻优器 · 原神圣遗物全局精确分析与寻优系统（支持 Windows 免安装便携版 EXE）",
   "author": "Loserchen11",
   "license": "MIT",

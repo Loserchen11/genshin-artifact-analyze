@@ -14,6 +14,7 @@ import { getObjectivesForCharacter } from '../data/characters';
 import {
   ELEMENT_LABELS,
   type ActiveCharacterProfile,
+  type CombatConfig,
   type EvaluationBreakdown,
   type ObjectiveId,
   type OptimizationResult,
@@ -29,6 +30,7 @@ import { ArtifactCard } from './ArtifactCard';
 
 interface ResultsStageProps {
   character: ActiveCharacterProfile;
+  combat: CombatConfig;
   objectiveId: ObjectiveId;
   result: OptimizationResult | null;
   selectedRank: number;
@@ -42,6 +44,7 @@ interface ResultsStageProps {
 
 export function ResultsStage({
   character,
+  combat,
   objectiveId,
   result,
   selectedRank,
@@ -156,9 +159,10 @@ export function ResultsStage({
                 <div className="hero-score-label">
                   <Crown size={15} />
                   <span>
-                    第 {selectedRank + 1} 名方案 · {character.name} (Lv.{character.level} ·{' '}
-                    {character.constellation}命 · {character.weapon.name} 精
-                    {character.weapon.refinement}) · {activeCandidate.evaluation.objectiveLabel}
+                    第 {selectedRank + 1} 名方案 · {character.name} (Lv.{combat.characterLevel} ·{' '}
+                    {combat.constellation}命 · {combat.weaponName || character.weapon.name} Lv.
+                    {combat.weaponLevel || character.weapon.level} 精{combat.weaponRefinement}) ·{' '}
+                    {activeCandidate.evaluation.objectiveLabel}
                   </span>
                 </div>
                 <div className="hero-score-value">
@@ -350,7 +354,7 @@ export function ResultsStage({
                 <span className="stat-cell-note">
                   {activeCandidate.evaluation.shieldAbsorption
                     ? `等效玉璋护盾 ${formatInt(activeCandidate.evaluation.shieldAbsorption)}`
-                    : `天赋 ${character.talents.normal}/${character.talents.skill}/${character.talents.burst}`}
+                    : `天赋 ${combat.talentNA}/${combat.talentE}/${combat.talentQ}`}
                 </span>
               </div>
             </div>

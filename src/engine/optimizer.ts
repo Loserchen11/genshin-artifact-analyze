@@ -124,6 +124,31 @@ function buildDominanceProfile(
         posSet.add('cd_');
         posSet.add('elem_dmg_');
         break;
+      case 'skill_na':
+      case 'skill_e':
+      case 'skill_e_combo':
+      case 'skill_q':
+        if (ctx.skillScaling === 'hp') {
+          posSet.add('hp');
+          posSet.add('hp_');
+        } else if (ctx.skillScaling === 'def') {
+          posSet.add('def');
+          posSet.add('def_');
+        } else {
+          posSet.add('atk');
+          posSet.add('atk_');
+          if (ctx.isHutao || ctx.homaRatio > 0) {
+            posSet.add('hp');
+            posSet.add('hp_');
+          }
+          if (ctx.scarletRatio > 0) posSet.add('em');
+        }
+        posSet.add('cr_');
+        posSet.add('cd_');
+        if (!ctx.ignoreElemDmg) posSet.add('elem_dmg_');
+        if (ctx.skillSlot === 'Q') posSet.add('er_'); // Emblem 4pc converts ER -> Burst DMG
+        if (ctx.reactionMode !== 'none') posSet.add('em');
+        break;
       case 'universal_atk_dps':
         posSet.add('atk');
         posSet.add('atk_');
@@ -220,28 +245,38 @@ function buildDominanceProfile(
   }
 
   const allActive = new Set<ActiveField>([...posSet, ...negSet]);
+  const isSkillObjective =
+    ctx.objectiveId === 'skill_na' ||
+    ctx.objectiveId === 'skill_e' ||
+    ctx.objectiveId === 'skill_e_combo' ||
+    ctx.objectiveId === 'skill_q';
   const isUniversalDps =
     ctx.objectiveId === 'universal_atk_dps' ||
     ctx.objectiveId === 'universal_hp_dps' ||
     ctx.objectiveId === 'universal_def_dps';
   const caresShield = ctx.objectiveId === 'zhongli_shield';
   const caresBurst =
-    isUniversalDps || ctx.objectiveId === 'zhongli_burst' || ctx.objectiveId === 'hutao_q_vape';
-  const caresSkill = isUniversalDps;
+    isUniversalDps ||
+    (isSkillObjective && ctx.skillSlot === 'Q') ||
+    ctx.objectiveId === 'zhongli_burst' ||
+    ctx.objectiveId === 'hutao_q_vape';
+  const caresSkill = isUniversalDps || (isSkillObjective && ctx.skillSlot === 'E');
   const caresNaCa =
     isUniversalDps ||
+    (isSkillObjective && (ctx.skillSlot === 'NA' || ctx.skillSlot === 'E')) ||
     ctx.objectiveId === 'hutao_ca_vape' ||
     ctx.objectiveId === 'hutao_ca_raw' ||
     ctx.objectiveId === 'hutao_ca_crit';
   const caresAllDmg =
     isUniversalDps ||
+    isSkillObjective ||
     ctx.objectiveId === 'zhongli_burst' ||
     ctx.objectiveId === 'hutao_ca_vape' ||
     ctx.objectiveId === 'hutao_ca_raw' ||
     ctx.objectiveId === 'hutao_q_vape' ||
     ctx.objectiveId === 'hutao_ca_crit';
   const caresReact =
-    (isUniversalDps && ctx.reactionMode !== 'none') ||
+    ((isUniversalDps || isSkillObjective) && ctx.reactionMode !== 'none') ||
     ctx.objectiveId === 'hutao_ca_vape' ||
     ctx.objectiveId === 'hutao_q_vape' ||
     ctx.objectiveId === 'hutao_ca_crit';
@@ -471,6 +506,26 @@ function heuristicSortScore(a: PackedArtifact, ctx: StaticContext): number {
       return a.em;
     case 'universal_max_er':
       return a.er_;
+    case 'skill_na':
+    case 'skill_e':
+    case 'skill_e_combo':
+    case 'skill_q': {
+      const elemW = ctx.ignoreElemDmg ? 0 : 1.5;
+      if (ctx.skillScaling === 'hp') {
+        return a.cr_ * 2.2 + a.cd_ * 1.1 + a.elem_dmg_ * elemW + a.hp_ * 1.2 + a.hp * 0.006;
+      }
+      if (ctx.skillScaling === 'def') {
+        return a.cr_ * 2.2 + a.cd_ * 1.1 + a.elem_dmg_ * elemW + a.def_ * 1.2 + a.def * 0.08;
+      }
+      return (
+        a.cr_ * 2.4 +
+        a.cd_ * 1.2 +
+        a.elem_dmg_ * elemW +
+        a.em * (ctx.reactionMode !== 'none' ? 0.35 : 0.05) +
+        a.atk_ * 1.1 +
+        a.atk * 0.06
+      );
+    }
     case 'universal_hp_dps':
       return a.cr_ * 2.2 + a.cd_ * 1.1 + a.elem_dmg_ * 1.5 + a.hp_ * 1.2 + a.hp * 0.006;
     case 'universal_def_dps':
@@ -662,26 +717,38 @@ function evaluateScoreNumeric(
       const critMult = 1 + totalCD / 100;
       return baseDmg * dmgMult * reactMult * critMult * ctx.defMult * ctx.elemResMult;
     }
+    case 'skill_na':
+    case 'skill_e':
+    case 'skill_e_combo':
+    case 'skill_q':
     case 'universal_atk_dps':
     case 'universal_hp_dps':
     case 'universal_def_dps': {
       const scalingStat =
-        ctx.objectiveId === 'universal_hp_dps'
+        ctx.skillScaling === 'hp'
           ? totalHP
-          : ctx.objectiveId === 'universal_def_dps'
+          : ctx.skillScaling === 'def'
             ? totalDEF
             : totalATK;
       const baseDmg = scalingStat * ctx.skillMultiplier;
-      const bestBucket =
-        naCaDmg >= skillDmg
-          ? naCaDmg >= burstDmg
-            ? naCaDmg
-            : burstDmg
-          : skillDmg >= burstDmg
-            ? skillDmg
-            : burstDmg;
+      const specificBucket =
+        ctx.skillSlot === 'NA'
+          ? naCaDmg
+          : ctx.skillSlot === 'E'
+            ? skillDmg >= naCaDmg
+              ? skillDmg
+              : naCaDmg
+            : ctx.skillSlot === 'Q'
+              ? burstDmg
+              : naCaDmg >= skillDmg
+                ? naCaDmg >= burstDmg
+                  ? naCaDmg
+                  : burstDmg
+                : skillDmg >= burstDmg
+                  ? skillDmg
+                  : burstDmg;
       const effectiveElem = ctx.ignoreElemDmg ? 0 : elemDmg;
-      const dmgMult = 1 + (effectiveElem + bestBucket + allDmg) / 100;
+      const dmgMult = 1 + (effectiveElem + specificBucket + allDmg) / 100;
       const reactMult =
         ctx.reactionMode === 'amp_2_0'
           ? computeAmpMultiplier(2.0, totalEM, reactBonus)

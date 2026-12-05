@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Database,
   Filter,
@@ -9,6 +11,7 @@ import {
   Plus,
   PlusCircle,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Sparkles,
   Square,
@@ -30,14 +33,24 @@ import {
   FALLBACK_TEMPLATE_CHARACTERS,
   getDefaultObjectiveForCharacter,
   getObjectivesForCharacter,
+  resolveCharacterSkillOption,
 } from './data/characters';
 import { checkSet4Eligibility } from './data/setEligibility';
 import {
   computeTeamSynergy,
+  createTeammateSlot,
   getDefaultTeamForCharacter,
   TEAMMATE_CATALOG,
   TEAMMATE_LIST,
+  TEAMMATE_SUPPORT_SET_LABELS,
+  type TeammateSlot,
+  type TeammateSupportSet,
 } from './data/teammates';
+import {
+  findWeaponInCatalog,
+  getWeaponsByType,
+  getWeaponStatsAtLevel,
+} from './data/weaponCatalog';
 import { evaluateBuild } from './engine/calculator';
 import type { OptimizationProgress } from './engine/optimizer';
 import {
@@ -73,6 +86,15 @@ import type { WorkerRequestMessage, WorkerResponseMessage } from './worker/optim
 const ARTIFACTS_STORAGE_KEY = 'genshin_optimizer_artifacts_v2';
 const SHOWCASE_STORAGE_KEY = 'genshin_optimizer_showcase_v2';
 const DEFAULT_UID_HINT = '';
+const TALENT_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+
+const KNOWN_PASSIVE_WEAPON_IDS: Record<string, CombatConfig['weaponId']> = {
+  护摩之杖: 'staff_of_homa',
+  匣里灭辰: 'dragons_bane',
+  决斗之枪: 'deathmatch',
+  赤沙之杖: 'staff_of_the_scarlet_sands',
+  贯虹之槊: 'vortex_vanquisher',
+};
 
 function loadStoredArtifacts(): Artifact[] {
   try {
@@ -195,6 +217,7 @@ export function App() {
   const [minLevel, setMinLevel] = useState<number>(0);
   const [useParetoPruning, setUseParetoPruning] = useState<boolean>(true);
   const [useBranchAndBound, setUseBranchAndBound] = useState<boolean>(true);
+  const [expandedTeammateIdx, setExpandedTeammateIdx] = useState<number | null>(null);
 
   // Web Worker State
   const workerRef = useRef<Worker | null>(null);
@@ -325,6 +348,7 @@ export function App() {
     setConstraints(nextConstraints);
     setSetFilter(nextSetFilter);
     setMainStatFilters(nextMainFilters);
+    setExpandedTeammateIdx(null);
 
     const pool = nextArtifacts ?? artifacts;
     if (pool.length > 0) {
@@ -406,16 +430,105 @@ export function App() {
     showToast('已清空圣遗物池。');
   };
 
-  // Live Team Synergy preview (recalculated instantly when teammates or constellations change)
+  // Live Team Synergy preview (recalculated instantly when teammates, constellations, or simulated stats change)
   const liveSynergy = useMemo(
     () =>
       computeTeamSynergy(
         activeCharacter,
         combat.teammates ?? [],
         showcase?.characters ?? [],
+        combat.constellation,
       ),
-    [activeCharacter, combat.teammates, showcase?.characters],
+    [activeCharacter, combat.constellation, combat.teammates, showcase?.characters],
   );
+
+  // Showcase character lookup by name (for syncing teammates with real imported stats)
+  const showcaseCharNames = useMemo(
+    () => new Set((showcase?.characters ?? []).map((c) => c.name)),
+    [showcase?.characters],
+  );
+
+  // Weapon options filtered by active character's weapon type
+  const activeWeaponOptions = useMemo(
+    () => getWeaponsByType(activeCharacter.weaponType),
+    [activeCharacter.weaponType],
+  );
+
+  const isCharConfigCustomized =
+    combat.weaponName !== activeCharacter.weapon.name ||
+    combat.weaponLevel !== (activeCharacter.weapon.level || 90) ||
+    combat.weaponRefinement !== (activeCharacter.weapon.refinement || 1) ||
+    combat.constellation !== (activeCharacter.constellation ?? 0) ||
+    combat.talentNA !== (activeCharacter.talents.normal || 9) ||
+    combat.talentE !== (activeCharacter.talents.skill || 9) ||
+    combat.talentQ !== (activeCharacter.talents.burst || 9);
+
+  const handleSelectWeapon = (nextWeaponName: string) => {
+    const level = combat.weaponLevel || 90;
+    const cat = findWeaponInCatalog(nextWeaponName);
+    if (cat) {
+      const stats = getWeaponStatsAtLevel(cat, level);
+      setCombat((p) => ({
+        ...p,
+        weaponName: cat.name,
+        weaponId: KNOWN_PASSIVE_WEAPON_IDS[cat.name],
+        weaponBaseATK: stats.baseATK,
+        weaponSubstat: stats.substat,
+      }));
+    } else if (nextWeaponName === activeCharacter.weapon.name) {
+      setCombat((p) => ({
+        ...p,
+        weaponName: activeCharacter.weapon.name,
+        weaponId: activeCharacter.weapon.matchedWeaponId,
+        weaponBaseATK: activeCharacter.weapon.baseATK,
+        weaponSubstat: activeCharacter.weapon.substat,
+      }));
+    }
+  };
+
+  const handleChangeWeaponLevel = (rawLevel: number) => {
+    const clamped = Math.max(1, Math.min(90, Math.round(rawLevel || 1)));
+    const cat = findWeaponInCatalog(combat.weaponName);
+    if (cat) {
+      const stats = getWeaponStatsAtLevel(cat, clamped);
+      setCombat((p) => ({
+        ...p,
+        weaponLevel: clamped,
+        weaponBaseATK: stats.baseATK,
+        weaponSubstat: stats.substat,
+      }));
+    } else {
+      setCombat((p) => ({ ...p, weaponLevel: clamped }));
+    }
+  };
+
+  const handleResetCharacterConfig = () => {
+    setCombat((p) => ({
+      ...p,
+      characterLevel: activeCharacter.level || 90,
+      constellation: activeCharacter.constellation ?? 0,
+      talentNA: activeCharacter.talents.normal || 9,
+      talentE: activeCharacter.talents.skill || 9,
+      talentQ: activeCharacter.talents.burst || 9,
+      weaponId: activeCharacter.weapon.matchedWeaponId,
+      weaponName: activeCharacter.weapon.name,
+      weaponLevel: activeCharacter.weapon.level || 90,
+      weaponBaseATK: activeCharacter.weapon.baseATK,
+      weaponSubstat: activeCharacter.weapon.substat,
+      weaponRefinement: activeCharacter.weapon.refinement || 1,
+    }));
+  };
+
+  const updateTeammateAt = (idx: number, patch: Partial<TeammateSlot>) => {
+    setCombat((p) => {
+      const nextList = [...(p.teammates ?? [])];
+      while (nextList.length < 3) nextList.push({ id: '', constellation: 0 });
+      if (nextList[idx]) {
+        nextList[idx] = { ...nextList[idx], ...patch, fromShowcase: false };
+      }
+      return { ...p, teammates: nextList };
+    });
+  };
 
   // Baseline evaluation using active character's currently equipped showcase pieces
   const baselineEval = useMemo(() => {
@@ -453,10 +566,34 @@ export function App() {
   }, [artifacts]);
 
   const objectives = useMemo(() => getObjectivesForCharacter(activeCharacter), [activeCharacter]);
-  const isUniversalDps =
-    objectiveId === 'universal_atk_dps' ||
-    objectiveId === 'universal_hp_dps' ||
-    objectiveId === 'universal_def_dps';
+  const defaultObjId = useMemo(
+    () => getDefaultObjectiveForCharacter(activeCharacter),
+    [activeCharacter],
+  );
+  const primaryObjectives = useMemo(
+    () =>
+      objectives.filter(
+        (o) => !o.id.startsWith('universal_max_') || o.id === defaultObjId,
+      ),
+    [defaultObjId, objectives],
+  );
+  const supportStatObjectives = useMemo(
+    () =>
+      objectives.filter(
+        (o) => o.id.startsWith('universal_max_') && o.id !== defaultObjId,
+      ),
+    [defaultObjId, objectives],
+  );
+  const resolvedSkill = useMemo(
+    () => resolveCharacterSkillOption(activeCharacter, objectiveId),
+    [activeCharacter, objectiveId],
+  );
+  const showReactionSelector =
+    Boolean(resolvedSkill) &&
+    !resolvedSkill?.ignoreElemDmg &&
+    (activeCharacter.element === 'pyro' ||
+      activeCharacter.element === 'hydro' ||
+      activeCharacter.element === 'cryo');
 
   // Sets actually present in user's inventory (sorted to top of dropdown)
   const presentSetKeys = useMemo(() => {
@@ -737,21 +874,25 @@ export function App() {
               triggerOptimization();
             }}
           >
-            {/* 1. Active Character & Objective Card */}
+            {/* 1. Active Character & Skill Selector Card */}
             <section className="card">
               <div className="card-header">
                 <h2 className="card-title">
-                  <Target size={17} /> 1. 当前优化角色与目标
+                  <Target size={17} /> 1. 选择分析技能
                 </h2>
                 <span className="talent-pill">
                   <span className={`element-dot ${activeCharacter.element}`} aria-hidden="true" />
                   {activeCharacter.name} · {ELEMENT_LABELS[activeCharacter.element]} · Lv.
-                  {activeCharacter.level}
+                  {combat.characterLevel}
                 </span>
               </div>
 
               {!showcase && (
-                <div className="char-grid" role="group" aria-label="临时示例角色模板（导入UID后自动替换为你的展柜角色）">
+                <div
+                  className="char-grid"
+                  role="group"
+                  aria-label="临时示例角色模板（导入UID后自动替换为你的展柜角色）"
+                >
                   {FALLBACK_TEMPLATE_CHARACTERS.map((c) => (
                     <button
                       key={c.id}
@@ -773,9 +914,9 @@ export function App() {
               )}
 
               <fieldset className="fieldset">
-                <legend>优化目标函数（求全局最大值）</legend>
+                <legend>选择要最大化的角色技能伤害 / 效果</legend>
                 <div className="radio-list">
-                  {objectives.slice(0, 5).map((obj) => (
+                  {primaryObjectives.map((obj) => (
                     <label key={obj.id} className="radio-item">
                       <input
                         type="radio"
@@ -791,19 +932,21 @@ export function App() {
                     </label>
                   ))}
                 </div>
-                {objectives.length > 5 && (
+                {supportStatObjectives.length > 0 && (
                   <div className="field" style={{ marginBlockStart: '0.35rem' }}>
-                    <label htmlFor={`${baseId}-more-obj`}>或切换其他单属性极值目标</label>
+                    <label htmlFor={`${baseId}-more-obj`}>或切换辅助面板目标</label>
                     <select
                       id={`${baseId}-more-obj`}
                       className="select"
-                      value={objectives.slice(5).some((o) => o.id === objectiveId) ? objectiveId : ''}
+                      value={
+                        supportStatObjectives.some((o) => o.id === objectiveId) ? objectiveId : ''
+                      }
                       onChange={(e) => {
                         if (e.target.value) setObjectiveId(e.target.value as ObjectiveId);
                       }}
                     >
-                      <option value="">-- 更多优化目标（最大生命/攻击/防御/精通/充能） --</option>
-                      {objectives.slice(5).map((obj) => (
+                      <option value="">-- 辅助面板目标（最大生命/攻击/防御/精通/充能） --</option>
+                      {supportStatObjectives.map((obj) => (
                         <option key={obj.id} value={obj.id}>
                           {obj.name}
                         </option>
@@ -813,119 +956,220 @@ export function App() {
                 )}
               </fieldset>
 
-              {isUniversalDps && (
-                <>
-                  <div className="grid-2">
-                    <div className="field">
-                      <label htmlFor={`${baseId}-react`}>元素反应模式</label>
-                      <select
-                        id={`${baseId}-react`}
-                        className="select"
-                        value={combat.reactionMode}
-                        onChange={(e) =>
-                          setCombat((p) => ({
-                            ...p,
-                            reactionMode: e.target.value as ReactionMode,
-                          }))
-                        }
-                      >
-                        <option value="none">纯直伤 / 月星反应 (1.0x)</option>
-                        <option value="amp_1_5">增幅反应 1.5x (火蒸水 / 冰融火)</option>
-                        <option value="amp_2_0">增幅反应 2.0x (水蒸火 / 火融冰)</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor={`${baseId}-mult`}>参考技能倍率 (%)</label>
-                      <input
-                        id={`${baseId}-mult`}
-                        type="number"
-                        min={10}
-                        max={2000}
-                        step={10}
-                        className="input"
-                        value={combat.skillMultiplierPercent}
-                        onChange={(e) =>
-                          setCombat((p) => ({
-                            ...p,
-                            skillMultiplierPercent: Number(e.target.value) || 200,
-                          }))
-                        }
-                      />
-                    </div>
-                  </div>
-                  <label className="inline-check">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(combat.ignoreElemDmg)}
-                      onChange={(e) =>
-                        setCombat((p) => ({ ...p, ignoreElemDmg: e.target.checked }))
-                      }
-                    />
-                    <span>
-                      月曜/星反应直伤模式（不计常规元素伤杯，适合桑多涅/奥黛塔/兹白/莉奈娅）
-                    </span>
-                  </label>
-                </>
+              {showReactionSelector && (
+                <div className="field">
+                  <label htmlFor={`${baseId}-react`}>元素反应模式</label>
+                  <select
+                    id={`${baseId}-react`}
+                    className="select"
+                    value={combat.reactionMode}
+                    onChange={(e) =>
+                      setCombat((p) => ({
+                        ...p,
+                        reactionMode: e.target.value as ReactionMode,
+                      }))
+                    }
+                  >
+                    <option value="none">纯直伤（无增幅反应）</option>
+                    <option value="amp_1_5">增幅反应 1.5x（火蒸水 / 冰融火）</option>
+                    <option value="amp_2_0">增幅反应 2.0x（水蒸火 / 火融冰）</option>
+                  </select>
+                </div>
               )}
             </section>
 
-            {/* 2. Character Weapon, Talents & Base Stats Summary Card */}
+            {/* 2. Customizable Weapon, Talents & Constellation Card */}
             <section className="card">
-              <h2 className="card-title">
-                <Swords size={17} /> 2. 武器、天赋与角色属性
-              </h2>
+              <div className="card-header">
+                <h2 className="card-title">
+                  <Swords size={17} /> 2. 武器、天赋与命座
+                </h2>
+                {isCharConfigCustomized && (
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    onClick={handleResetCharacterConfig}
+                  >
+                    <RotateCcw size={12} /> 恢复展柜默认
+                  </button>
+                )}
+              </div>
 
-              <div className="stat-panel-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
-                <div className="stat-cell" style={{ flexDirection: 'row', alignItems: 'center', gap: '0.6rem' }}>
-                  {(() => {
-                    const wIcon = getWeaponIconUrl(
-                      activeCharacter.weapon.name,
-                      activeCharacter.weapon.icon,
-                    );
-                    return wIcon ? (
-                      <img
-                        src={wIcon}
-                        alt=""
-                        className="weapon-thumb"
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    ) : null;
-                  })()}
-                  <div style={{ display: 'flex', flexDirection: 'column', minInlineSize: 0 }}>
-                    <span className="stat-cell-label">当前装备武器</span>
-                    <span className="stat-cell-val" style={{ fontSize: '0.92rem' }}>
-                      {activeCharacter.weapon.name}
-                    </span>
-                    <span className="stat-cell-note">
-                      Lv.{activeCharacter.weapon.level} · 精{combat.weaponRefinement} · 白字{' '}
-                      {combat.weaponBaseATK}
-                      {combat.weaponSubstat
-                        ? ` · ${STAT_META[combat.weaponSubstat.key].shortLabel}+${formatStatValue(
-                            combat.weaponSubstat.key,
-                            combat.weaponSubstat.value,
-                          )}`
-                        : ''}
-                    </span>
-                  </div>
+              <div className="weapon-editor-top">
+                {(() => {
+                  const catalogWeapon = findWeaponInCatalog(combat.weaponName);
+                  const wIcon = getWeaponIconUrl(
+                    combat.weaponName || activeCharacter.weapon.name,
+                    catalogWeapon?.icon ?? activeCharacter.weapon.icon,
+                  );
+                  return wIcon ? (
+                    <img
+                      src={wIcon}
+                      alt=""
+                      className="weapon-thumb"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  ) : null;
+                })()}
+                <div className="field" style={{ flex: 1, minInlineSize: 0 }}>
+                  <label htmlFor={`${baseId}-weapon-sel`}>
+                    装备武器（{WEAPON_TYPE_LABELS[activeCharacter.weaponType]}）
+                  </label>
+                  <select
+                    id={`${baseId}-weapon-sel`}
+                    className="select"
+                    value={combat.weaponName}
+                    onChange={(e) => handleSelectWeapon(e.target.value)}
+                  >
+                    {!activeWeaponOptions.some((w) => w.name === combat.weaponName) &&
+                      combat.weaponName && (
+                        <option value={combat.weaponName}>{combat.weaponName}（当前展柜）</option>
+                      )}
+                    {activeWeaponOptions.map((w) => (
+                      <option key={w.id} value={w.name}>
+                        {w.rarity}★ {w.name}
+                        {w.subKey ? `（${STAT_META[w.subKey].shortLabel}）` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
 
-                <div className="stat-cell">
-                  <span className="stat-cell-label">天赋与突破加成</span>
-                  <span className="stat-cell-val" style={{ fontSize: '0.92rem' }}>
-                    A {activeCharacter.talents.normal} / E {activeCharacter.talents.skill} / Q{' '}
-                    {activeCharacter.talents.burst}
+              <div className="weapon-editor-fields">
+                <div className="field">
+                  <label htmlFor={`${baseId}-weapon-lv`}>武器等级</label>
+                  <input
+                    id={`${baseId}-weapon-lv`}
+                    type="number"
+                    min={1}
+                    max={90}
+                    step={1}
+                    className="input"
+                    value={combat.weaponLevel}
+                    onChange={(e) => handleChangeWeaponLevel(Number(e.target.value))}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`${baseId}-weapon-ref`}>武器精炼</label>
+                  <select
+                    id={`${baseId}-weapon-ref`}
+                    className="select"
+                    value={combat.weaponRefinement}
+                    onChange={(e) =>
+                      setCombat((p) => ({
+                        ...p,
+                        weaponRefinement: Number(e.target.value) as 1 | 2 | 3 | 4 | 5,
+                      }))
+                    }
+                  >
+                    {[1, 2, 3, 4, 5].map((r) => (
+                      <option key={r} value={r}>
+                        精炼 {r} 阶
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor={`${baseId}-char-const`}>角色命座</label>
+                  <select
+                    id={`${baseId}-char-const`}
+                    className="select"
+                    value={combat.constellation}
+                    onChange={(e) =>
+                      setCombat((p) => ({
+                        ...p,
+                        constellation: Number(e.target.value),
+                      }))
+                    }
+                  >
+                    {[0, 1, 2, 3, 4, 5, 6].map((c) => (
+                      <option key={c} value={c}>
+                        {c} 命
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid-3">
+                <div className="field">
+                  <label htmlFor={`${baseId}-t-na`}>普攻 (A)</label>
+                  <select
+                    id={`${baseId}-t-na`}
+                    className="select"
+                    value={combat.talentNA}
+                    onChange={(e) =>
+                      setCombat((p) => ({ ...p, talentNA: Number(e.target.value) }))
+                    }
+                  >
+                    {TALENT_LEVELS.map((lv) => (
+                      <option key={lv} value={lv}>
+                        Lv.{lv}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor={`${baseId}-t-e`}>战技 (E)</label>
+                  <select
+                    id={`${baseId}-t-e`}
+                    className="select"
+                    value={combat.talentE}
+                    onChange={(e) =>
+                      setCombat((p) => ({ ...p, talentE: Number(e.target.value) }))
+                    }
+                  >
+                    {TALENT_LEVELS.map((lv) => (
+                      <option key={lv} value={lv}>
+                        Lv.{lv}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor={`${baseId}-t-q`}>爆发 (Q)</label>
+                  <select
+                    id={`${baseId}-t-q`}
+                    className="select"
+                    value={combat.talentQ}
+                    onChange={(e) =>
+                      setCombat((p) => ({ ...p, talentQ: Number(e.target.value) }))
+                    }
+                  >
+                    {TALENT_LEVELS.map((lv) => (
+                      <option key={lv} value={lv}>
+                        Lv.{lv}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="custom-summary-bar">
+                <span>
+                  武器白字 <strong>{combat.weaponBaseATK}</strong>
+                </span>
+                {combat.weaponSubstat && (
+                  <span>
+                    副词条{' '}
+                    <strong>
+                      {STAT_META[combat.weaponSubstat.key].shortLabel}+
+                      {formatStatValue(combat.weaponSubstat.key, combat.weaponSubstat.value)}
+                    </strong>
                   </span>
-                  <span className="stat-cell-note">
-                    {activeCharacter.constellation}命 · 突破：
+                )}
+                <span>
+                  角色突破{' '}
+                  <strong>
                     {activeCharacter.ascensionStat
                       ? `${STAT_META[activeCharacter.ascensionStat.key].shortLabel}+${formatStatValue(
                           activeCharacter.ascensionStat.key,
                           activeCharacter.ascensionStat.value,
                         )}`
                       : '基础属性成长'}
-                  </span>
-                </div>
+                  </strong>
+                </span>
               </div>
 
               {activeCharacter.specializedProfile === 'hutao' && (
@@ -963,38 +1207,48 @@ export function App() {
             <section className="card">
               <div className="card-header">
                 <h2 className="card-title">
-                  <Users size={17} /> 3. 配队与队友技能 Buff（自动联动）
+                  <Users size={17} /> 3. 配队与队友技能 Buff
                 </h2>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() =>
+                  onClick={() => {
+                    setExpandedTeammateIdx(null);
                     setCombat((p) => ({
                       ...p,
                       teammates: getDefaultTeamForCharacter(
                         activeCharacter,
                         showcase?.characters ?? [],
                       ),
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   恢复推荐配队
                 </button>
               </div>
 
               <p className="field-hint">
-                数据源自 gi.nanoka.cc，选择 3 位队友与命座后自动计算共鸣、月兆/星烁联动、队友 Buff 及圣遗物 4 件套触发资格（例如兹白不触发晨星 4、满命叶洛亚 + 穹境 4 自动按 60% 面板满暴计算）。
+                选择 3 位队友后自动计入元素共鸣、体系联动与队友技能 Buff；已录入展柜的角色将自动读取真实面板、武器、命座与天赋，点击「调参」可自由模拟调整任意队友配置。
               </p>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 {[0, 1, 2].map((idx) => {
                   const slot = combat.teammates?.[idx];
                   const selectedId = slot?.id ?? '';
                   const selectedConst = slot?.constellation ?? 0;
                   const def = selectedId ? TEAMMATE_CATALOG[selectedId] : undefined;
+                  const isExpanded = expandedTeammateIdx === idx && Boolean(def);
+                  const inShowcase = Boolean(selectedId && showcaseCharNames.has(selectedId));
+                  const tmWeapons = def ? getWeaponsByType(def.weaponType) : [];
+                  const curWeapon = slot?.weaponName ?? def?.defaultWeaponName ?? '';
+                  const curRef = slot?.weaponRefinement ?? def?.defaultWeaponRefinement ?? 1;
+                  const curE = slot?.talentE ?? def?.defaultTalentE ?? 9;
+                  const curQ = slot?.talentQ ?? def?.defaultTalentQ ?? 9;
+                  const curKeyStat = slot?.keyStatValue ?? def?.defaultKeyStatValue ?? 0;
+                  const curSet = (slot?.supportSet ?? def?.defaultSupportSet ?? 'none') as TeammateSupportSet;
 
                   return (
-                    <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                    <div key={idx} className="teammate-card">
                       <div className="teammate-row">
                         <select
                           aria-label={`队友 ${idx + 1}`}
@@ -1008,15 +1262,12 @@ export function App() {
                             }
                             if (!nextId) {
                               nextList[idx] = { id: '', constellation: 0 };
+                              if (expandedTeammateIdx === idx) setExpandedTeammateIdx(null);
                             } else {
-                              const owned = showcase?.characters.find((c) => c.name === nextId);
-                              const tmDef = TEAMMATE_CATALOG[nextId];
-                              nextList[idx] = {
-                                id: nextId,
-                                constellation: owned
-                                  ? owned.constellation
-                                  : (tmDef?.defaultConstellation ?? 0),
-                              };
+                              nextList[idx] = createTeammateSlot(
+                                nextId,
+                                showcase?.characters ?? [],
+                              );
                             }
                             setCombat((p) => ({ ...p, teammates: nextList }));
                           }}
@@ -1024,7 +1275,8 @@ export function App() {
                           <option value="">-- 空缺队友位 {idx + 1} --</option>
                           {TEAMMATE_LIST.filter((t) => t.id !== activeCharacter.name).map((t) => (
                             <option key={t.id} value={t.id}>
-                              {t.name}（{ELEMENT_LABELS[t.element]} · {t.roleTag}）
+                              {showcaseCharNames.has(t.id) ? '★ ' : ''}
+                              {t.name}（{ELEMENT_LABELS[t.element]}）
                             </option>
                           ))}
                         </select>
@@ -1034,14 +1286,9 @@ export function App() {
                           className="select"
                           disabled={!selectedId}
                           value={selectedConst}
-                          onChange={(e) => {
-                            const nextConst = Number(e.target.value);
-                            const nextList = [...(combat.teammates ?? [])];
-                            if (nextList[idx]) {
-                              nextList[idx] = { ...nextList[idx], constellation: nextConst };
-                            }
-                            setCombat((p) => ({ ...p, teammates: nextList }));
-                          }}
+                          onChange={(e) =>
+                            updateTeammateAt(idx, { constellation: Number(e.target.value) })
+                          }
                         >
                           {[0, 1, 2, 3, 4, 5, 6].map((c) => (
                             <option key={c} value={c}>
@@ -1052,19 +1299,205 @@ export function App() {
 
                         <button
                           type="button"
+                          className="btn btn-xs"
+                          disabled={!def}
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedTeammateIdx((cur) => (cur === idx ? null : idx))
+                          }
+                          title="展开调整该队友武器、天赋、核心属性与辅助套装"
+                        >
+                          {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          调参
+                        </button>
+
+                        <button
+                          type="button"
                           className="btn btn-icon"
                           aria-label={`清空队友 ${idx + 1}`}
                           disabled={!selectedId}
                           onClick={() => {
                             const nextList = [...(combat.teammates ?? [])];
                             if (nextList[idx]) nextList[idx] = { id: '', constellation: 0 };
+                            if (expandedTeammateIdx === idx) setExpandedTeammateIdx(null);
                             setCombat((p) => ({ ...p, teammates: nextList }));
                           }}
                         >
                           <Trash2 size={14} />
                         </button>
                       </div>
-                      {def && <span className="field-hint">{def.skillSummary}</span>}
+
+                      {def && (
+                        <div className="teammate-meta-line">
+                          <span
+                            className={`source-badge ${slot?.fromShowcase ? 'synced' : 'simulated'}`}
+                          >
+                            {slot?.fromShowcase ? '展柜真实数据' : '模拟配置'}
+                          </span>
+                          <span>
+                            {curWeapon} 精{curRef} · E{curE}/Q{curQ}
+                            {def.keyStatLabel && curKeyStat > 0
+                              ? ` · ${def.keyStatLabel} ${Math.round(curKeyStat)}`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+
+                      {isExpanded && def && (
+                        <div className="teammate-sim-drawer">
+                          <div className="teammate-sim-grid-3">
+                            <div className="field">
+                              <label htmlFor={`${baseId}-tm-w-${idx}`}>武器</label>
+                              <select
+                                id={`${baseId}-tm-w-${idx}`}
+                                className="select"
+                                value={curWeapon}
+                                onChange={(e) =>
+                                  updateTeammateAt(idx, { weaponName: e.target.value })
+                                }
+                              >
+                                {!tmWeapons.some((w) => w.name === curWeapon) && curWeapon && (
+                                  <option value={curWeapon}>{curWeapon}</option>
+                                )}
+                                {tmWeapons.map((w) => (
+                                  <option key={w.id} value={w.name}>
+                                    {w.rarity}★ {w.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="field">
+                              <label htmlFor={`${baseId}-tm-ref-${idx}`}>精炼</label>
+                              <select
+                                id={`${baseId}-tm-ref-${idx}`}
+                                className="select"
+                                value={curRef}
+                                onChange={(e) =>
+                                  updateTeammateAt(idx, {
+                                    weaponRefinement: Number(e.target.value) as 1 | 2 | 3 | 4 | 5,
+                                  })
+                                }
+                              >
+                                {[1, 2, 3, 4, 5].map((r) => (
+                                  <option key={r} value={r}>
+                                    精{r}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="field">
+                              <label htmlFor={`${baseId}-tm-e-${idx}`}>E天赋</label>
+                              <select
+                                id={`${baseId}-tm-e-${idx}`}
+                                className="select"
+                                value={curE}
+                                onChange={(e) =>
+                                  updateTeammateAt(idx, { talentE: Number(e.target.value) })
+                                }
+                              >
+                                {TALENT_LEVELS.map((lv) => (
+                                  <option key={lv} value={lv}>
+                                    Lv.{lv}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="teammate-sim-grid">
+                            <div className="field">
+                              <label htmlFor={`${baseId}-tm-q-${idx}`}>Q天赋</label>
+                              <select
+                                id={`${baseId}-tm-q-${idx}`}
+                                className="select"
+                                value={curQ}
+                                onChange={(e) =>
+                                  updateTeammateAt(idx, { talentQ: Number(e.target.value) })
+                                }
+                              >
+                                {TALENT_LEVELS.map((lv) => (
+                                  <option key={lv} value={lv}>
+                                    Lv.{lv}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {def.keyStatLabel ? (
+                              <div className="field">
+                                <label htmlFor={`${baseId}-tm-stat-${idx}`}>
+                                  {def.keyStatLabel}（增益基准）
+                                </label>
+                                <input
+                                  id={`${baseId}-tm-stat-${idx}`}
+                                  type="number"
+                                  min={0}
+                                  step={def.keyStatKind === 'hp' ? 1000 : 50}
+                                  className="input"
+                                  value={Math.round(curKeyStat)}
+                                  onChange={(e) =>
+                                    updateTeammateAt(idx, {
+                                      keyStatValue: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                />
+                              </div>
+                            ) : (
+                              <div />
+                            )}
+                          </div>
+
+                          <div className="field">
+                            <label htmlFor={`${baseId}-tm-set-${idx}`}>队友辅助 4 件套</label>
+                            <select
+                              id={`${baseId}-tm-set-${idx}`}
+                              className="select"
+                              value={curSet}
+                              onChange={(e) =>
+                                updateTeammateAt(idx, {
+                                  supportSet: e.target.value as TeammateSupportSet,
+                                })
+                              }
+                            >
+                              {(
+                                Object.keys(TEAMMATE_SUPPORT_SET_LABELS) as TeammateSupportSet[]
+                              ).map((sk) => (
+                                <option key={sk} value={sk}>
+                                  {TEAMMATE_SUPPORT_SET_LABELS[sk]}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '0.5rem',
+                            }}
+                          >
+                            <span className="field-hint">{def.skillSummary}</span>
+                            {inShowcase && !slot?.fromShowcase && (
+                              <button
+                                type="button"
+                                className="btn btn-xs"
+                                style={{ flexShrink: 0 }}
+                                onClick={() => {
+                                  const nextList = [...(combat.teammates ?? [])];
+                                  nextList[idx] = createTeammateSlot(
+                                    selectedId,
+                                    showcase?.characters ?? [],
+                                  );
+                                  setCombat((p) => ({ ...p, teammates: nextList }));
+                                }}
+                              >
+                                <RotateCcw size={11} /> 恢复展柜数据
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1097,17 +1530,20 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => addConstraint('cr_', '>=', 70)}
+                  onClick={() => addConstraint('er_', '>=', 130)}
                 >
                   <Plus size={14} /> 添加约束
                 </button>
               </div>
 
               <p className="field-hint">
-                支持为双爆、攻击、生命、防御、精通、充能设置任意「≥ 下限」或「≤ 上限」条件。
+                默认仅启用「暴击率 ≤ 100%（不得溢出）」，可按需添加充能、精通、生命等下限或上限条件。
               </p>
 
               <div className="chip-row" aria-label="快捷预设约束">
+                <button type="button" className="chip" onClick={() => addConstraint('cr_', '<=', 100)}>
+                  + 暴击 ≤ 100%
+                </button>
                 <button type="button" className="chip" onClick={() => addConstraint('cr_', '>=', 70)}>
                   + 暴击 ≥ 70%
                 </button>
@@ -1507,6 +1943,7 @@ export function App() {
           {/* Right Column: Live Results Stage */}
           <ResultsStage
             character={activeCharacter}
+            combat={combat}
             objectiveId={objectiveId}
             result={result}
             selectedRank={selectedRank}

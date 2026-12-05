@@ -115,17 +115,17 @@ export function checkSet4Eligibility(
     }
 
     case 'HeartOfTheFurnace': {
-      // 炉火融炼之心4：需星烁体系，且同名全队星烁+50%不叠加（若队友奥黛塔已携带炉火4，主C带影灭4不重复叠炉火4）
+      // 炉火融炼之心4：需星烁体系，且同名全队星烁+50%不叠加（若队友已携带炉火4，主C不重复叠炉火4）
       if (!synergy.hasStarGlint) {
         return {
           eligible: false,
-          reason: '炉火融炼之心4需要星烁体系角色（如奥黛塔/桑多涅）触发',
+          reason: '炉火融炼之心4需要星烁体系角色触发',
         };
       }
-      if (character.name !== '奥黛塔' && synergy.notes.some((n) => n.source.startsWith('奥黛塔'))) {
+      if (synergy.hasTeamHeartOfFurnace4) {
         return {
           eligible: false,
-          reason: '队友奥黛塔已提供炉火4全队星烁+50%（同名套装增伤不可叠加）',
+          reason: '队伍中已有队友携带炉火4（全队星烁增伤同名不可叠加）',
         };
       }
       return { eligible: true };
