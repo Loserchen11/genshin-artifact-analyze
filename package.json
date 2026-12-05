@@ -1,0 +1,58 @@
+{
+  "name": "genshin-artifact-analyze",
+  "private": true,
+  "version": "1.0.0",
+  "description": "提瓦特配装寻优器 · 原神圣遗物全局精确分析与寻优系统（支持 Windows 免安装便携版 EXE）",
+  "author": "Loserchen11",
+  "license": "MIT",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "electron:dev": "npm run build && electron .",
+    "electron:build": "npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.loserchen.genshin-artifact-analyze",
+    "productName": "GenshinArtifactAnalyze",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "GenshinArtifactAnalyze-win-x64.exe"
+    }
+  },
+  "dependencies": {
+    "lucide-react": "^1.87.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}
