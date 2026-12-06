@@ -12,6 +12,7 @@ import { parseEnkaPayload } from '../../importers/enka';
 import { exportToGoodJson, parseGoodJson } from '../../importers/good';
 import { evaluateBuild } from '../calculator';
 import { runOptimization } from '../optimizer';
+import { computeStatGainAnalysis } from '../statGain';
 import {
   STAT_META,
   type Artifact,
@@ -479,5 +480,72 @@ describe('Genshin Showcase Artifact Optimizer Engine', () => {
     expect(lv90.baseATK).toBe(674);
     expect(lv90.substat).toEqual({ key: 'cd_', value: 44.1 });
     expect(lv70.baseATK).toBeLessThan(lv90.baseATK);
+  });
+
+  it('computes accurate stat marginal gain curves (1~7 rolls), detects 100% Crit cap, and diagnoses build', () => {
+    const zibai = {
+      id: 'test_zibai_gain',
+      name: '兹白',
+      element: 'geo' as const,
+      weaponType: 'sword' as const,
+      rarity: 5 as const,
+      level: 90,
+      constellation: 2,
+      baseHP: 12919,
+      baseATK: 225,
+      baseDEF: 957,
+      ascensionStat: { key: 'cd_' as const, value: 38.4 },
+      talents: { normal: 1, skill: 10, burst: 10 },
+      weapon: {
+        name: '息燧之笛',
+        rarity: 4,
+        level: 90,
+        refinement: 5 as const,
+        baseATK: 454,
+        substat: { key: 'def_' as const, value: 69 },
+      },
+      equippedArtifacts: [],
+      fromShowcase: true,
+    };
+    const combat = createCombatConfigForCharacter(zibai);
+
+    // 4pc NightOfTheSkysUnveiling (+30% CR) + C6 Illuga (+10% CR) + 55% artifact CR -> exact 100% combat CR!
+    const cappedArts: Artifact[] = (['flower', 'plume', 'sands', 'goblet', 'circlet'] as SlotKey[]).map(
+      (slotKey, idx) => ({
+        id: `cap_${idx}`,
+        setKey: idx < 4 ? 'NightOfTheSkysUnveiling' : 'Other',
+        slotKey,
+        level: 20,
+        rarity: 5,
+        mainStatKey: slotKey === 'flower' ? 'hp' : slotKey === 'plume' ? 'atk' : 'def_',
+        mainStatValue: slotKey === 'flower' ? 4780 : slotKey === 'plume' ? 311 : 58.3,
+        substats: idx === 0 ? [{ key: 'cr_', value: 55 }, { key: 'cd_', value: 33 }] : [],
+        source: 'enka',
+      }),
+    );
+
+    const ev = evaluateBuild(zibai, 'skill_e', combat, cappedArts);
+    const analysis = computeStatGainAnalysis(zibai, 'skill_e', combat, cappedArts, ev, [], 7);
+
+    expect(analysis.series.length).toBeGreaterThanOrEqual(3);
+    const cr = analysis.series.find((s) => s.key === 'cr_')!;
+    const cd = analysis.series.find((s) => s.key === 'cd_')!;
+    const defPct = analysis.series.find((s) => s.key === 'def_')!;
+
+    // Crit rate is capped at 100% -> +1..7 rolls must give 0% gain and flag isCapped = true
+    expect(cr.isCapped).toBe(true);
+    expect(cr.oneRollPct).toBeCloseTo(0, 4);
+    expect(cr.gainsPct[7]).toBeCloseTo(0, 4);
+
+    // CD and DEF% must give strictly increasing positive gains from +1 to +7 rolls
+    expect(cd.oneRollPct).toBeGreaterThan(1);
+    expect(cd.gainsPct[7]).toBeGreaterThan(cd.gainsPct[1]);
+    expect(defPct.oneRollPct).toBeGreaterThan(0.5);
+
+    // Diagnosis should include top stat tip and 100% crit cap warning
+    expect(analysis.insights.some((i) => i.tone === 'warn' && i.title.includes('100%'))).toBe(true);
+    expect(analysis.insights.some((i) => i.tone === 'tip')).toBe(true);
+    // Effective substat rolls counted from substats (55/3.3 + 33/6.6 ≈ 21.67 rolls)
+    expect(analysis.totalEffectiveSubRolls).toBeGreaterThan(20);
   });
 });

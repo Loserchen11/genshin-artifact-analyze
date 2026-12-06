@@ -27,11 +27,13 @@ import {
   formatInt,
 } from '../utils/format';
 import { ArtifactCard } from './ArtifactCard';
+import { StatGainPanel } from './StatGainPanel';
 
 interface ResultsStageProps {
   character: ActiveCharacterProfile;
   combat: CombatConfig;
   objectiveId: ObjectiveId;
+  showcaseRoster: readonly ActiveCharacterProfile[];
   result: OptimizationResult | null;
   selectedRank: number;
   onSelectRank: (idx: number) => void;
@@ -46,6 +48,7 @@ export function ResultsStage({
   character,
   combat,
   objectiveId,
+  showcaseRoster,
   result,
   selectedRank,
   onSelectRank,
@@ -459,6 +462,16 @@ export function ResultsStage({
               ))}
             </div>
           </section>
+
+          {/* Stat Marginal Gain Curve & Build Diagnosis */}
+          <StatGainPanel
+            character={character}
+            combat={combat}
+            objectiveId={objectiveId}
+            artifacts={activeCandidate.artifacts}
+            evaluation={activeCandidate.evaluation}
+            showcaseRoster={showcaseRoster}
+          />
 
           {/* Top-K Ranked Candidates Responsive Table */}
           <section className="card" style={{ padding: '0.85rem' }}>

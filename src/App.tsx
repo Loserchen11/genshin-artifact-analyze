@@ -1945,6 +1945,7 @@ export function App() {
             character={activeCharacter}
             combat={combat}
             objectiveId={objectiveId}
+            showcaseRoster={showcase?.characters ?? []}
             result={result}
             selectedRank={selectedRank}
             onSelectRank={setSelectedRank}
